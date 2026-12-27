@@ -132,23 +132,28 @@ def objects():
     return headers, [path for path in paths if path not in set(headers)]
 
 
-def only_generated():
-    """A copy of the build that compiles without the libraries and programs CMake would finish first."""
-    source = Path("CMakeFiles/impl-Release.ninja").read_text()
-    finished = re.compile(r" (?:\S+\.a|Release/\w+|\S+_bundle\$:Release)(?= |$)")
-    lines = [
-        finished.sub("", line) if line.startswith("build ") and "_LINKER__" not in line else line
-        for line in source.split("\n")]
-    Path("CMakeFiles/ci_part.ninja").write_text("\n".join(lines))
-    rules = Path("build-Release.ninja").read_text()
-    return rules.replace("include CMakeFiles/impl-Release.ninja", "include CMakeFiles/ci_part.ninja")
+def without_programs(line):
+    """A build statement that no longer waits for the libraries and programs CMake would finish first."""
+    if not line.startswith("build ") or "_LINKER__" in line:
+        return line
+    # What a command reads itself stays: the hash of the widget helper is compiled into the app.
+    kept, order, waited = line.partition(" || ") if ": CUSTOM_COMMAND" in line else ("", "", line)
+    return kept + order + re.sub(r" (?:\S+\.a|Release/\w+|\S+_bundle\$:Release)(?= |$)", "", waited)
+
+
+def only_objects():
+    """The rules of a Ninja build, changed so that a part compiles its own objects and little else."""
+    rules = Path("CMakeFiles/impl-Release.ninja").read_text().split("\n")
+    Path("CMakeFiles/ci_part.ninja").write_text("\n".join(map(without_programs, rules)))
+    return Path("build-Release.ninja").read_text().replace(
+        "include CMakeFiles/impl-Release.ninja", "include CMakeFiles/ci_part.ninja")
 
 
 def build(name, targets):
-    whole = "include build-Release.ninja\n" if os.name == "nt" else only_generated()
+    rules = "include build-Release.ninja\n" if os.name == "nt" else only_objects()
     escaped = (re.sub(r"([$ :])", r"$\1", path) for path in targets)
     Path(f"{name}.ninja").write_text(
-        f"{whole}\nbuild {name}: phony {' '.join(escaped)}\n")
+        f"{rules}\nbuild {name}: phony {' '.join(escaped)}\n")
     subprocess.run(["ninja", "-f", f"{name}.ninja", name], check=True)
 
 
