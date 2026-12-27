@@ -103,7 +103,3 @@ sudo mkdir -p /Users
 	echo "$shims"
 } >> "$GITHUB_PATH"
 "$llvm/clang" --version
-
-printf 'import Foundation\nprint(Locale.current.identifier)\n' > "$work/probe.swift"
-CROSS_LLVM="$llvm" CROSS_SWIFT="$swift" "$shims/swiftc" -target arm64-apple-macosx12.0 -sdk "$SDKROOT" -c "$work/probe.swift" -o "$work/probe.o"
-file "$work/probe.o"

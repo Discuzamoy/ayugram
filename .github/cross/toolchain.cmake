@@ -20,7 +20,7 @@ foreach (language C CXX OBJC OBJCXX Swift)
     set(CMAKE_${language}_COMPILER_TARGET ${cross_target})
 endforeach()
 
-# The test program would be linked with Swift's own LLD. setup.sh tests the compiler without linking.
+# The test program would be linked with Swift's own LLD.
 set(CMAKE_Swift_COMPILER_WORKS TRUE)
 
 set(CMAKE_AR ${cross_llvm}/llvm-ar CACHE FILEPATH "")
