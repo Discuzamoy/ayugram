@@ -16,13 +16,9 @@ concurrency:
 
 jobs:
   build:
-    name: Build on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04]
-    env:
+    name: Build on x64
+    runs-on: ubuntu-24.04
+    env: &env
       REPO_NAME: ayugram
       GH_TOKEN: ${{ github.token }}
       CCACHE_DIR: ${{ github.workspace }}/ccache
@@ -32,7 +28,7 @@ jobs:
       CCACHE_MAXSIZE: 12G
       QT_RCC_SOURCE_DATE_OVERRIDE: "1767225600"
 
-    steps:
+    steps: &steps
       - name: Machine.
         run: nproc; free -g; df -h /; lscpu | grep 'Model name'
 
@@ -127,6 +123,12 @@ jobs:
           name: AyuGram-cross-${{ runner.arch }}
           path: ${{ runner.temp }}/app.tar
           retention-days: 7
+
+  build-arm:
+    name: Build on ARM
+    runs-on: ubuntu-24.04-arm
+    env: *env
+    steps: *steps
 
   start:
     name: Start it on macOS

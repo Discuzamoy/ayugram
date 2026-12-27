@@ -79,6 +79,7 @@ shims="$work/shims"
 cp -R "$here/shims" "$shims"
 ln -s "$llvm/llvm-objcopy" "$shims/strip"
 ln -s "$llvm/llvm-objcopy" "$shims/install_name_tool"
+ln -s "$(ls /usr/lib/llvm-*/bin/llvm-libtool-darwin | tail -1)" "$shims/libtool"
 
 # The libraries remember where the macOS machine had them.
 sudo mkdir -p /Users
