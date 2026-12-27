@@ -46,6 +46,7 @@ string(JOIN " " CMAKE_EXE_LINKER_FLAGS_INIT
     -Wl,-x
     -Wl,-fixup_chains
     -Wl,--icf=safe_thunks
+    -Wl,--slop-scale=1024
     $ENV{CROSS_LIBRARIES}/tg_owt/out/Release/libtg_owt.a
 )
 

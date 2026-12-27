@@ -71,6 +71,10 @@ jobs:
       QT_RCC_SOURCE_DATE_OVERRIDE: "1767225600"
 
     steps:
+      - &machine
+        name: Machine.
+        run: lscpu | grep -E 'Model name|MHz|BogoMIPS|L3'; nproc; free -g
+
       - &clone
         name: Clone.
         uses: actions/checkout@v7
@@ -80,7 +84,17 @@ jobs:
       - &submodules
         name: Submodules.
         background: true
-        run: git -C "$REPO_NAME" submodule --quiet update --init --recursive --depth 1 --jobs 16
+        run: python3 "$REPO_NAME/.github/scripts/submodules.py" "$REPO_NAME"
+
+      - &key
+        name: What the code generators are made of.
+        id: key
+        run: |
+          key="$(git -C "$REPO_NAME" ls-tree HEAD .github/cross/{tools.sh,host/} Telegram/build/qt_version.py \
+            Telegram/{codegen,lib_base,lib_crl,lib_rpl} Telegram/ThirdParty/{GSL,expected,range-v3,zxcvbn} \
+            Telegram/SourceFiles/_other/ Telegram/SourceFiles/core/update_verify.{cpp,h} \
+            Telegram/SourceFiles/ui/passcode_strength_translit.{cpp,h} | sha256sum | cut -c1-32)"
+          echo "host=$key" >> "$GITHUB_OUTPUT"
 
       - &libraries
         name: Libraries of the macOS build.
@@ -107,17 +121,22 @@ jobs:
         background: true
         run: python3 "$REPO_NAME/.github/cross/apple.py" cross/apple
 
-      # Linux Qt links to OpenGL, and its shader compiler loads EGL.
-      - &packages
-        name: Packages and Rust.
+      - &generators
+        name: Code generators for Linux.
+        id: host
+        background: true
+        uses: actions/cache/restore@v6
+        with:
+          path: cross/host
+          key: macos-cross-host-${{ steps.key.outputs.host }}
+
+      - &rust
+        name: Rust.
         background: true
         run: |
           rust="$(sed -n "s/^rustToolchain = '\(.*\)'/\1/p" "$REPO_NAME/Telegram/build/prepare/prepare.py")"
           echo "RUSTUP_TOOLCHAIN=$rust" >> "$GITHUB_ENV"
-          rustup toolchain install "$rust" --profile minimal --target aarch64-apple-darwin &
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends libegl1 libgl-dev libopengl-dev liblzma-dev libssl-dev > /dev/null
-          wait $!
+          rustup toolchain install "$rust" --profile minimal --target aarch64-apple-darwin
 
       - &ccache
         name: Restore compiler cache.
@@ -147,11 +166,21 @@ jobs:
           "$REPO_NAME/.github/cross/setup.sh"
 
       - &host
-        name: Code generators for Linux.
+        name: Build the code generators.
+        if: steps.host.outputs.cache-hit != 'true'
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libgl-dev libopengl-dev liblzma-dev libssl-dev > /dev/null
           cmake -S "$REPO_NAME/.github/cross/host" -B cross/host -GNinja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$CROSS_TOOLS/qt" -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           cmake --build cross/host
+
+      - name: Save the code generators.
+        if: steps.host.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: cross/host
+          key: macos-cross-host-${{ steps.key.outputs.host }}
 
       - &configure
         name: Configure.
@@ -191,6 +220,7 @@ jobs:
 
       # For trying linker options elsewhere. Nothing of Apple's SDK goes in.
       - name: Pack what is linked.
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
         run: |
           python3 - <<'PY'
           import os, shlex, subprocess
@@ -202,10 +232,13 @@ jobs:
           open("/tmp/files.txt", "w").write("/tmp/link.txt\n" + os.getcwd() + "/CMakeFiles/Telegram.Release.rsp\n" + "\n".join(files) + "\n")
           print(len(files), sum(map(os.path.getsize, files)))
           PY
+          cp "$REPO_NAME/out/build-Release.ninja" "$REPO_NAME/out/CMakeFiles/impl-Release.ninja" /tmp
+          printf '%s\n' /tmp/build-Release.ninja /tmp/impl-Release.ninja >> /tmp/files.txt
           tar -cf - -T /tmp/files.txt | zstd -T0 -3 -o "$RUNNER_TEMP/link.tar.zst"
           find Libraries ThirdParty -type f -printf '%s %p\n' | sort -rn > "$RUNNER_TEMP/libraries.txt"
 
       - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
         with:
           name: link
           path: |
@@ -282,12 +315,15 @@ jobs:
         part: ${{ fromJSON(needs.plan.outputs.parts) }}
     env: *env
     steps:
+      - *machine
       - *clone
       - *submodules
+      - *key
       - *libraries
       - *tools
       - *apple
-      - *packages
+      - *generators
+      - *rust
       - *ccache
       - *ready
       - *fetch_tools

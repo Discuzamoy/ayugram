@@ -43,5 +43,9 @@ aqt/bin/pip -q install aqtinstall==3.3.0
 aqt/bin/aqt install-qt linux_arm64 desktop "$qt" linux_gcc_arm64 -O "$PWD/qt" -m qtshadertools \
 	--archives qtbase icu qtsvg qtshadertools > aqt.log 2>&1 || { tail -30 aqt.log; exit 1; }
 mv "$(dirname "$(dirname "$(find qt -name moc -type f)")")"/* "$tools/qt/"
+# They load OpenGL, which the machine doesn't have.
+sudo apt-get update -qq
+sudo apt-get install -y -qq --no-install-recommends libegl1 libgl1 libopengl0 > /dev/null
+cp -L /usr/lib/aarch64-linux-gnu/lib{EGL.so.1,GL.so.1,GLX.so.0,OpenGL.so.0,GLdispatch.so.0} "$tools/qt/lib/"
 
 du -sh "$tools"/*
