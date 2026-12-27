@@ -26,7 +26,7 @@ tar -xzf swift.tar.gz -C "$tools/llvm" --strip-components=2 --wildcards \
 # Swift's own LLD refuses to link for macOS.
 fetch llvm.tar.zst 788ba56506544d98bb5a29e59ac1c80055d879faeb5b1c6c74c199a39ad68f38 \
 	https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.8/LLVM-23.1.8-Linux-ARM64.tar.zst
-tar --zstd -xf llvm.tar.zst -C "$tools/bin" --strip-components=2 --wildcards \
+tar --use-compress-program='zstd -d --long=31' -xf llvm.tar.zst -C "$tools/bin" --strip-components=2 --wildcards \
 	'*/bin/lld' '*/bin/ld64.lld' '*/bin/llvm-libtool-darwin' '*/bin/llvm-lipo'
 
 fetch rcodesign.tar.gz 4af92c87ddf52f5f2d1258a3b4e56c7dcb8f1b2468df744976c5f139e031961f \
