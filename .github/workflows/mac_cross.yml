@@ -89,6 +89,18 @@ jobs:
             -D CMAKE_EXE_LINKER_FLAGS="-B/usr/lib/llvm-20/bin -fuse-ld=lld -L$APPLE_SWIFT_MACOSX_LIB -L$CROSS_SDK/usr/lib/swift -Wl,-x -Wl,--error-limit=0 $CROSS_LIBRARIES/tg_owt/out/Release/libtg_owt.a" ||
             { tail -150 ../out/CMakeFiles/CMakeConfigureLog.yaml; exit 1; }
 
+      # For comparing the compiler options with Xcode's.
+      - name: List the commands.
+        run: |
+          ninja -C "$REPO_NAME/out" -f build-Release.ninja -t commands Telegram > "$RUNNER_TEMP/commands.txt"
+          "$CROSS_LLVM/clang" --version >> "$RUNNER_TEMP/commands.txt"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: commands
+          path: ${{ runner.temp }}/commands.txt
+          retention-days: 7
+
       - name: Build.
         id: build
         run: cmake --build "$REPO_NAME/out" --config Release --target Telegram -- -k 0
@@ -117,6 +129,9 @@ jobs:
           cd "$REPO_NAME/out/Release"
           contents=AyuGram.app/Contents
           cp "$GITHUB_WORKSPACE/nightly/AyuGram.app/Contents/Resources/"{Assets.car,AppIcon-Default.icns} $contents/Resources/
+          # Xcode's icon compiler writes the names of the icons without a suffix.
+          sed -i 's/>AppIcon-Default\.icns</>AppIcon-Default</' $contents/Info.plist
+          printf 'APPL????' > $contents/PkgInfo
           openssl req -x509 -newkey rsa:2048 -nodes -keyout "$RUNNER_TEMP/key.pem" -out "$RUNNER_TEMP/cert.pem" -days 30 \
             -subj "/CN=Linux trial" -addext keyUsage=critical,digitalSignature -addext extendedKeyUsage=critical,codeSigning
           cat "$RUNNER_TEMP/key.pem" "$RUNNER_TEMP/cert.pem" > "$RUNNER_TEMP/both.pem"
@@ -124,7 +139,7 @@ jobs:
           sign() { "$CROSS_RCODESIGN" sign --pem-file "$RUNNER_TEMP/both.pem" "$@"; }
           sign --entitlements-xml-path "$plists/Telegram.entitlements" $contents/Frameworks/Updater
           sign --entitlements-xml-path "$plists/TelegramWidgetHelperDirect.entitlements" \
-            --code-signature-flags runtime $contents/Helpers/TelegramWidgetHelper
+            --binary-identifier com.tdesktop.Telegram.WidgetHelper --code-signature-flags runtime $contents/Helpers/TelegramWidgetHelper
           sign --shallow --entitlements-xml-path "$plists/Telegram.entitlements" AyuGram.app
           find AyuGram.app -type f -exec ls -l {} +
           tar -cf "$RUNNER_TEMP/app.tar" AyuGram.app
@@ -136,9 +151,13 @@ jobs:
           retention-days: 7
 
   start:
-    name: Start it on macOS
+    name: Compare on ${{ matrix.os }}
     needs: build
-    runs-on: macos-26
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -148,28 +167,44 @@ jobs:
         with:
           name: AyuGram-cross
 
+      # Xcode built this one from the commit that the branch starts from.
+      - uses: actions/download-artifact@v8
+        with:
+          name: AyuGram
+          path: xcode
+          run-id: 52064204073
+          github-token: ${{ github.token }}
+
       - name: Signature.
         run: |
-          tar -xf app.tar
-          codesign --verify --deep --strict --verbose=2 AyuGram.app
-          codesign -d -r- AyuGram.app
-          python3 source/Telegram/build/sign_mac.py --check AyuGram.app
-          for file in AyuGram.app AyuGram.app/Contents/Helpers/TelegramWidgetHelper AyuGram.app/Contents/Frameworks/Updater; do
-            codesign -dvvv "$file" 2>&1 | grep -E '^(Identifier|CDHash|Signature|CodeDirectory|TeamIdentifier)'
-            vtool -show-build "$(test -d "$file" && echo "$file/Contents/MacOS/AyuGram" || echo "$file")" | grep -E 'minos|sdk'
+          mkdir linux
+          tar -xf app.tar -C linux
+          find xcode -type f -path '*/MacOS/*' -exec chmod +x {} +
+          find xcode -type f \( -path '*/Helpers/*' -o -path '*/Frameworks/*' \) -exec chmod +x {} +
+          codesign --verify --deep --strict --verbose=2 linux/AyuGram.app
+          python3 source/Telegram/build/sign_mac.py --check linux/AyuGram.app
+          for app in linux xcode; do
+            codesign -d -r- $app/AyuGram.app
+            codesign -dvv $app/AyuGram.app/Contents/Helpers/TelegramWidgetHelper 2>&1 | grep -E '^(Identifier|CodeDirectory)'
+            size -m $app/AyuGram.app/Contents/MacOS/AyuGram | grep -E '^Segment|total'
           done
 
-      - name: Start.
+      - name: Start both.
         run: |
-          mkdir data
-          AyuGram.app/Contents/MacOS/AyuGram -workdir "$PWD/data" > out.txt 2>&1 &
-          app=$!
-          for second in 10 25; do
-            sleep $((second == 10 ? 10 : 15))
-            screencapture -x "screen-$second.png"
+          for turn in 1 2 3; do
+            for app in xcode linux; do
+              data="$PWD/$app-$turn"
+              mkdir "$data"
+              $app/AyuGram.app/Contents/MacOS/AyuGram -workdir "$data" > "$data.txt" 2>&1 &
+              pid=$!
+              sleep 15
+              screencapture -x "$app-$turn.png"
+              echo "$app $turn: $(ps -o rss=,time= -p $pid || echo ended)"
+              grep -hE 'Command line|SurfaceRhi created|This is the only' "$data/log.txt" | cut -c1-120
+              kill $pid || true
+              wait $pid || true
+            done
           done
-          tail -40 data/log.txt out.txt || true
-          if kill -0 $app; then echo "Still running after 25 s"; ps -o rss,etime,command -p $app; kill $app; else echo "It ended"; exit 1; fi
 
       - if: ${{ !cancelled() }}
         run: cp ~/Library/Logs/DiagnosticReports/*.ips . 2> /dev/null || true
@@ -177,10 +212,10 @@ jobs:
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: start-on-macos
+          name: compared-on-${{ matrix.os }}
           path: |
             *.png
             *.ips
-            out.txt
-            data/log.txt
+            *.txt
+            *-*/log.txt
           retention-days: 7
