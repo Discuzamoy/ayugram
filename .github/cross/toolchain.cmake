@@ -1,4 +1,4 @@
-# Compiles for macOS on Linux with the Clang, LLD and Swift of swift.org. setup.sh sets the CROSS_ variables.
+# Compiles for macOS on Linux with the Clang and Swift of swift.org and Ubuntu's LLD. setup.sh sets the CROSS_ variables.
 set(CMAKE_SYSTEM_NAME Darwin)
 set(CMAKE_SYSTEM_VERSION 21.0.0)
 set(CMAKE_SYSTEM_PROCESSOR arm64)
@@ -29,7 +29,7 @@ set(CMAKE_INSTALL_NAME_TOOL ${cross_shims}/install_name_tool CACHE FILEPATH "")
 # A precompiled header with its time inside would never hit the compiler cache.
 set(CMAKE_CXX_FLAGS_INIT "-Xclang -fno-pch-timestamp")
 set(CMAKE_OBJCXX_FLAGS_INIT "-Xclang -fno-pch-timestamp")
-set(CMAKE_EXE_LINKER_FLAGS_INIT "-fuse-ld=lld -L$ENV{APPLE_SWIFT_MACOSX_LIB}")
+set(CMAKE_EXE_LINKER_FLAGS_INIT "--ld-path=/usr/lib/llvm-20/bin/ld64.lld -L$ENV{APPLE_SWIFT_MACOSX_LIB}")
 
 set(CMAKE_CROSSCOMPILING_EMULATOR ${CMAKE_CURRENT_LIST_DIR}/emulator.sh)
 
