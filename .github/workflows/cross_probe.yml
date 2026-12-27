@@ -1,0 +1,69 @@
+name: Cross probe
+
+# Times what a Linux machine would do around the compiler. Lives on this branch only.
+
+on:
+  push:
+    branches: [k/project-thread-akl8sk]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  probe:
+    name: Probe ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    env:
+      REPO_NAME: ayugram
+      CCACHE_DIR: ${{ github.workspace }}/ccache
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Machine.
+        run: nproc; free -g; df -h /; lscpu | grep 'Model name'
+
+      - name: Clone.
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          path: ${{ env.REPO_NAME }}
+
+      - name: Libraries cache of macOS.
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            Libraries
+            ThirdParty
+          key: macOS-libraries-${{ hashFiles(format('{0}/{1}', env.REPO_NAME, 'Telegram/build/prepare/prepare.py')) }}
+          fail-on-cache-miss: true
+
+      - name: Compiler cache of macOS.
+        run: bash "$REPO_NAME/.github/scripts/ccache.sh" restore ccache-macos
+
+      - name: App of the last nightly.
+        run: |
+          id="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51751171728/artifacts" --jq '.artifacts[] | select(.name == "AyuGram") | .id')"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > app.zip
+          mkdir app
+          unzip -qo app.zip -d app
+          tar -cf app.tar -C app .
+          ls -l app.tar
+
+      # The settings of Packer: preset 9e, CRC64, one block for each thread.
+      - name: Compress as Packer does.
+        run: |
+          size="$(stat -c %s app.tar)"
+          time xz -9e --check=crc64 -T"$(nproc)" --block-size=$((size / $(nproc) + 1)) -k app.tar
+          ls -l app.tar.xz
+
+      - name: What the libraries hold.
+        if: always()
+        run: |
+          du -sh Libraries ThirdParty ccache || true
+          find Libraries -type f \( -name moc -o -name rcc -o -name uic -o -name qsb \) -exec file {} + || true
+          file ThirdParty/rust/cargo/bin/* | head -3 || true
