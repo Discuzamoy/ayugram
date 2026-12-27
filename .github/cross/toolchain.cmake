@@ -20,6 +20,9 @@ foreach (language C CXX OBJC OBJCXX Swift)
     set(CMAKE_${language}_COMPILER_TARGET ${cross_target})
 endforeach()
 
+# The test program would be linked with Swift's own LLD. setup.sh tests the compiler without linking.
+set(CMAKE_Swift_COMPILER_WORKS TRUE)
+
 set(CMAKE_AR ${cross_llvm}/llvm-ar CACHE FILEPATH "")
 set(CMAKE_RANLIB ${cross_llvm}/llvm-ranlib CACHE FILEPATH "")
 set(CMAKE_NM ${cross_llvm}/llvm-nm CACHE FILEPATH "")
@@ -29,7 +32,7 @@ set(CMAKE_INSTALL_NAME_TOOL ${cross_shims}/install_name_tool CACHE FILEPATH "")
 # A precompiled header with its time inside would never hit the compiler cache.
 set(CMAKE_CXX_FLAGS_INIT "-Xclang -fno-pch-timestamp")
 set(CMAKE_OBJCXX_FLAGS_INIT "-Xclang -fno-pch-timestamp")
-set(CMAKE_EXE_LINKER_FLAGS_INIT "-B/usr/lib/llvm-20/bin -fuse-ld=lld -L$ENV{APPLE_SWIFT_MACOSX_LIB}")
+set(CMAKE_EXE_LINKER_FLAGS_INIT "-B/usr/lib/llvm-20/bin -fuse-ld=lld -L$ENV{APPLE_SWIFT_MACOSX_LIB} -L$ENV{CROSS_SDK}/usr/lib/swift")
 
 set(CMAKE_CROSSCOMPILING_EMULATOR ${CMAKE_CURRENT_LIST_DIR}/emulator.sh)
 

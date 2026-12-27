@@ -78,6 +78,7 @@ jobs:
           ./configure.sh \
             -D CMAKE_TOOLCHAIN_FILE="$PWD/../.github/cross/toolchain.cmake" \
             -D APPLE=1 \
+            -D CMAKE_PROJECT_INCLUDE="$PWD/../.github/cross/project.cmake" \
             -D CMAKE_CONFIGURATION_TYPES=Release \
             -D CMAKE_C_COMPILER_LAUNCHER=ccache \
             -D CMAKE_CXX_COMPILER_LAUNCHER=ccache \
@@ -87,7 +88,7 @@ jobs:
             -D TDESKTOP_API_HASH=b18441a1ff607e10a989891a5462e627 \
             -D AYU_BUILD_NUMBER="$number" \
             -D TDESKTOP_CARGO="$HOME/.cargo/bin/cargo" \
-            -D CMAKE_EXE_LINKER_FLAGS="-B/usr/lib/llvm-20/bin -fuse-ld=lld -L$APPLE_SWIFT_MACOSX_LIB -Wl,-x" ||
+            -D CMAKE_EXE_LINKER_FLAGS="-B/usr/lib/llvm-20/bin -fuse-ld=lld -L$APPLE_SWIFT_MACOSX_LIB -L$CROSS_SDK/usr/lib/swift -Wl,-x" ||
             { tail -150 ../out/CMakeFiles/CMakeConfigureLog.yaml; exit 1; }
 
       - name: Build.

@@ -65,6 +65,16 @@ runtime="$("$llvm/clang" -print-resource-dir)/lib/darwin"
 mkdir -p "$runtime"
 cp "$APPLE_CLANG_RT_OSX" "$runtime/libclang_rt.osx.a"
 
+# Swift needs Apple's compatibility libraries and module shims in one folder with its own Clang headers.
+swift="$work/swift"
+mkdir -p "$swift"
+for entry in "$APPLE_SWIFT_MACOSX_LIB/.."/* "$llvm/../lib/swift"/{shims,apinotes}; do
+	[ -e "$swift/${entry##*/}" ] || [ ! -e "$entry" ] || ln -s "$(realpath "$entry")" "$swift/"
+done
+rm -f "$swift/clang"
+ln -s "$("$llvm/clang" -print-resource-dir)" "$swift/clang"
+ls -l "$swift"
+
 shims="$work/shims"
 cp -R "$here/shims" "$shims"
 ln -s "$llvm/llvm-objcopy" "$shims/strip"
@@ -79,6 +89,7 @@ sudo mkdir -p /Users
 	echo "CROSS_SDK=$SDKROOT"
 	echo "CROSS_LLVM=$llvm"
 	echo "CROSS_SHIMS=$shims"
+	echo "CROSS_SWIFT=$swift"
 	echo "CROSS_LIBRARIES=$libraries"
 	echo "CROSS_HOST_TOOLS=$work/host"
 	echo "RUSTUP_TOOLCHAIN=$rust"
@@ -92,3 +103,7 @@ sudo mkdir -p /Users
 	echo "$shims"
 } >> "$GITHUB_PATH"
 "$llvm/clang" --version
+
+printf 'import Foundation\nprint(Locale.current.identifier)\n' > "$work/probe.swift"
+CROSS_LLVM="$llvm" CROSS_SWIFT="$swift" "$shims/swiftc" -target arm64-apple-macosx12.0 -sdk "$SDKROOT" -c "$work/probe.swift" -o "$work/probe.o"
+file "$work/probe.o"
