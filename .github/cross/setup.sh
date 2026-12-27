@@ -79,7 +79,6 @@ shims="$work/shims"
 cp -R "$here/shims" "$shims"
 ln -s "$llvm/llvm-objcopy" "$shims/strip"
 ln -s "$llvm/llvm-objcopy" "$shims/install_name_tool"
-ln -s "$(ls /usr/bin/llvm-lipo* /usr/lib/llvm-*/bin/llvm-lipo 2> /dev/null | tail -1)" "$shims/lipo"
 
 # The libraries remember where the macOS machine had them.
 sudo mkdir -p /Users
@@ -88,6 +87,7 @@ sudo mkdir -p /Users
 {
 	echo "CROSS_SDK=$SDKROOT"
 	echo "CROSS_LLVM=$llvm"
+	echo "CROSS_LLVM_LIPO=$(ls /usr/lib/llvm-*/bin/llvm-lipo | tail -1)"
 	echo "CROSS_SHIMS=$shims"
 	echo "CROSS_SWIFT=$swift"
 	echo "CROSS_LIBRARIES=$libraries"

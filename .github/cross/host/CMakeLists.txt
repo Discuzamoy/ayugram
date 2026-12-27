@@ -30,3 +30,11 @@ foreach (name emoji lang style)
     add_executable(codegen_${name} ${sources})
     target_link_libraries(codegen_${name} PRIVATE codegen_support)
 endforeach()
+
+add_executable(zxcvbn_dictgen ${telegram}/ThirdParty/zxcvbn/dict-generate.cpp)
+target_compile_options(zxcvbn_dictgen PRIVATE -w)
+add_executable(zxcvbn_translit
+    ${telegram}/SourceFiles/_other/zxcvbn_translit.cpp
+    ${telegram}/SourceFiles/ui/passcode_strength_translit.cpp
+)
+target_include_directories(zxcvbn_translit PRIVATE ${telegram}/SourceFiles)
