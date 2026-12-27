@@ -25,6 +25,11 @@ aarch64)
 	;;
 esac
 
+# Linux Qt links to OpenGL, and its shader compiler loads EGL.
+sudo apt-get update -qq
+sudo apt-get install -y -qq --no-install-recommends libegl1 libgl-dev libopengl-dev llvm > "$work/apt.log" 2>&1 ||
+	{ tail -30 "$work/apt.log"; exit 1; }
+
 curl -sSfL --retry 5 -o "$work/ccache.tar.xz" \
 	"https://github.com/ccache/ccache/releases/download/v4.14.4/$ccache.tar.xz"
 echo "$sum  $work/ccache.tar.xz" | sha256sum -c -
