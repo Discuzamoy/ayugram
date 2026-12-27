@@ -132,19 +132,24 @@ def objects():
     return headers, [path for path in paths if path not in set(headers)]
 
 
-def without_programs(line):
-    """A build statement that no longer waits for the libraries and programs CMake would finish first."""
-    if not line.startswith("build ") or "_LINKER__" in line:
-        return line
-    # What a command reads itself stays: the hash of the widget helper is compiled into the app.
-    kept, order, waited = line.partition(" || ") if ": CUSTOM_COMMAND" in line else ("", "", line)
-    return kept + order + re.sub(r" (?:\S+\.a|Release/\w+|\S+_bundle\$:Release)(?= |$)", "", waited)
-
-
 def only_objects():
-    """The rules of a Ninja build, changed so that a part compiles its own objects and little else."""
-    rules = Path("CMakeFiles/impl-Release.ninja").read_text().split("\n")
-    Path("CMakeFiles/ci_part.ninja").write_text("\n".join(map(without_programs, rules)))
+    """The rules of a Ninja build, changed so that a part compiles its own objects and little else.
+
+    CMake lets each object wait for the libraries and programs of its target. Only what they generate matters.
+    """
+    source = Path("CMakeFiles/impl-Release.ninja").read_text()
+    collected = "|".join(re.findall(r"^# Object build statements for OBJECT_LIBRARY target (\S+)$", source, re.M))
+    finished = re.compile(
+        rf" (?:\S+\.a|Release/\w+|\S+_bundle\$:Release|(?:\S+/)?(?:{collected})\$:Release)(?= |$)")
+
+    def shortened(line):
+        if not line.startswith("build ") or "_LINKER__" in line:
+            return line
+        # What a command reads itself stays: the hash of the widget helper is compiled into the app.
+        kept, order, waited = line.partition(" || ") if ": CUSTOM_COMMAND" in line else ("", "", line)
+        return kept + order + finished.sub("", waited)
+
+    Path("CMakeFiles/ci_part.ninja").write_text("\n".join(map(shortened, source.split("\n"))))
     return Path("build-Release.ninja").read_text().replace(
         "include CMakeFiles/impl-Release.ninja", "include CMakeFiles/ci_part.ninja")
 

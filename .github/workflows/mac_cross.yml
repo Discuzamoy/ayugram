@@ -37,7 +37,7 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/ci_parts.py plan ccache-macos-cross 8
+        run: python3 .github/scripts/ci_parts.py plan ccache-macos-linux 8
 
   # Only Xcode compiles icons, so a macOS machine does it when they change.
   icons:
@@ -136,7 +136,7 @@ jobs:
       - &ccache
         name: Restore compiler cache.
         background: true
-        run: bash "$REPO_NAME/.github/scripts/ccache.sh" restore ccache-macos-cross
+        run: bash "$REPO_NAME/.github/scripts/ccache.sh" restore ccache-macos-linux
 
       - &ready
         name: Wait for all of it.
@@ -268,7 +268,7 @@ jobs:
         background: true
         uses: actions/upload-artifact@v7
         with:
-          name: ccache-macos-cross
+          name: ccache-macos-linux
           path: ${{ runner.temp }}/ccache.tar
           compression-level: 0
           retention-days: 14
