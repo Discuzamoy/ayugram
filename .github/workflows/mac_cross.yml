@@ -1,0 +1,127 @@
+name: macOS on Linux
+
+# Tries to build the macOS app without a macOS machine. Lives on this branch only and publishes nothing.
+
+on:
+  push:
+    branches: [k/project-thread-otwset]
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: mac-cross
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    env:
+      REPO_NAME: ayugram
+      GH_TOKEN: ${{ github.token }}
+      CCACHE_DIR: ${{ github.workspace }}/ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_DEPEND: "true"
+      CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
+      CCACHE_MAXSIZE: 12G
+      QT_RCC_SOURCE_DATE_OVERRIDE: "1767225600"
+
+    steps:
+      - name: Machine.
+        run: nproc; free -g; df -h /; lscpu | grep 'Model name'
+
+      - name: Clone.
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          path: ${{ env.REPO_NAME }}
+
+      - name: Libraries of the macOS build.
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            Libraries
+            ThirdParty
+          key: macOS-libraries-${{ hashFiles(format('{0}/{1}', env.REPO_NAME, 'Telegram/build/prepare/prepare.py')) }}
+          fail-on-cache-miss: true
+
+      - name: SDK, Swift and rcodesign.
+        uses: ShintoKosei/macos-cross-action/actions/setup@9d7f6deea0c14e351fa452d31274741a79d7600a
+        with:
+          accept-apple-sdk-license: "true"
+          sdk-major-version: latest
+          deployment-target: "12.0"
+          install-swift: "true"
+          swift-version: 6.4.4
+          install-codesign-shim: "false"
+          work-dir: ${{ runner.temp }}/apple
+
+      - name: Tools.
+        run: |
+          echo "CROSS_RCODESIGN=$(find "$RUNNER_TOOL_CACHE/rcodesign" -name rcodesign -type f | head -1)" >> "$GITHUB_ENV"
+          "$REPO_NAME/.github/cross/setup.sh"
+
+      - name: Restore compiler cache.
+        run: bash "$REPO_NAME/.github/scripts/ccache.sh" restore ccache-macos-cross-${{ runner.arch }}
+
+      - name: Configure.
+        run: |
+          cd "$REPO_NAME/Telegram"
+          number="$(git log -1 --format=%ct)"
+          # CMake knows that it builds for Apple only after project(), but the project asks before.
+          ./configure.sh \
+            -D CMAKE_TOOLCHAIN_FILE="$PWD/../.github/cross/toolchain.cmake" \
+            -D APPLE=1 \
+            -D CMAKE_CONFIGURATION_TYPES=Release \
+            -D CMAKE_C_COMPILER_LAUNCHER=ccache \
+            -D CMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -D CMAKE_OBJC_COMPILER_LAUNCHER=ccache \
+            -D CMAKE_OBJCXX_COMPILER_LAUNCHER=ccache \
+            -D TDESKTOP_API_ID=2040 \
+            -D TDESKTOP_API_HASH=b18441a1ff607e10a989891a5462e627 \
+            -D AYU_BUILD_NUMBER="$number" \
+            -D TDESKTOP_CARGO="$HOME/.cargo/bin/cargo" \
+            -D CMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld -L$APPLE_SWIFT_MACOSX_LIB -Wl,-x"
+
+      - name: Build.
+        id: build
+        run: cmake --build "$REPO_NAME/out" --config Release --target Telegram -- -k 0
+
+      - name: Pack compiler cache.
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
+        run: bash "$REPO_NAME/.github/scripts/ccache.sh" pack
+
+      - name: Upload compiler cache.
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ccache-macos-cross-${{ runner.arch }}
+          path: ${{ runner.temp }}/ccache.tar
+          compression-level: 0
+          retention-days: 14
+
+      # Only Xcode compiles icons. They rarely change, so the last nightly's stand in.
+      - name: Icons and ad-hoc signature.
+        run: |
+          id="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=AyuGram&per_page=20" \
+            --jq '[.artifacts[] | select((.expired | not) and .workflow_run.head_branch == "dev")][0].id')"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > nightly.zip
+          unzip -qo nightly.zip -d nightly
+          cd "$REPO_NAME/out/Release"
+          cp "$GITHUB_WORKSPACE/nightly/AyuGram.app/Contents/Resources/"{Assets.car,AppIcon-Default.icns} AyuGram.app/Contents/Resources/
+          "$CROSS_RCODESIGN" sign --shallow --code-signature-flags runtime \
+            --entitlements-xml-path "$GITHUB_WORKSPACE/$REPO_NAME/Telegram/Telegram/Telegram.entitlements" AyuGram.app
+          find AyuGram.app -type f -exec ls -l {} +
+          tar -cf "$RUNNER_TEMP/app.tar" AyuGram.app
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: AyuGram-cross-${{ runner.arch }}
+          path: ${{ runner.temp }}/app.tar
+          retention-days: 7
