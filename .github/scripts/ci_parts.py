@@ -135,7 +135,7 @@ def objects():
 def only_generated():
     """A copy of the build that compiles without the libraries and programs CMake would finish first."""
     source = Path("CMakeFiles/impl-Release.ninja").read_text()
-    finished = re.compile(r" (?:\S+\.a|Release/\w+)(?= |$)")
+    finished = re.compile(r" (?:\S+\.a|Release/\w+|\S+_bundle\$:Release)(?= |$)")
     lines = [
         finished.sub("", line) if line.startswith("build ") and "_LINKER__" not in line else line
         for line in source.split("\n")]
