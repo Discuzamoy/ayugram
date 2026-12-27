@@ -105,6 +105,29 @@ jobs:
         id: build
         run: cmake --build "$REPO_NAME/out" --config Release --target Telegram -- -k 0
 
+      # For trying linker options elsewhere. Nothing of Apple's SDK goes in.
+      - name: Pack what is linked.
+        run: |
+          python3 - <<'PY'
+          import os, shlex, subprocess
+          out = os.environ["GITHUB_WORKSPACE"] + "/ayugram/out"
+          command = [line for line in open(os.environ["RUNNER_TEMP"] + "/commands.txt") if " -o AyuGram.app/" in line or "/MacOS/AyuGram " in line][-1]
+          words = shlex.split(command)
+          os.chdir(out)
+          files = sorted({os.path.realpath(word) for word in words if word.endswith((".o", ".a")) and os.path.isfile(word) and "/apple/" not in word})
+          open("/tmp/link.txt", "w").write(command)
+          open("/tmp/files.txt", "w").write("/tmp/link.txt\n" + "\n".join(files) + "\n")
+          print(len(files), sum(map(os.path.getsize, files)))
+          PY
+          tar -cf - -T /tmp/files.txt | zstd -T0 -3 -o "$RUNNER_TEMP/link.tar.zst"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: link
+          path: ${{ runner.temp }}/link.tar.zst
+          compression-level: 0
+          retention-days: 2
+
       - name: Pack compiler cache.
         if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
         run: bash "$REPO_NAME/.github/scripts/ccache.sh" pack
