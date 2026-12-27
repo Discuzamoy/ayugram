@@ -4,4 +4,4 @@
 if [ $# = 4 ] && [ "$1" = -create ] && [ "$3" = -output ]; then
 	exec cp "$2" "$4"
 fi
-exec "$CROSS_LLVM_LIPO" "$@"
+exec "$CROSS_TOOLS/bin/llvm-lipo" "$@"

@@ -1,4 +1,4 @@
-# Compiles for macOS on Linux with the Clang and Swift of swift.org and Ubuntu's LLD. setup.sh sets the CROSS_ variables.
+# Compiles for macOS on Linux with the Clang and Swift of swift.org and LLVM's LLD. setup.sh sets the CROSS_ variables.
 set(CMAKE_SYSTEM_NAME Darwin)
 set(CMAKE_SYSTEM_VERSION 21.0.0)
 set(CMAKE_SYSTEM_PROCESSOR arm64)
@@ -30,9 +30,24 @@ set(CMAKE_STRIP ${cross_shims}/strip CACHE FILEPATH "")
 set(CMAKE_INSTALL_NAME_TOOL ${cross_shims}/install_name_tool CACHE FILEPATH "")
 
 # A precompiled header with its time inside would never hit the compiler cache.
-set(CMAKE_CXX_FLAGS_INIT "-Xclang -fno-pch-timestamp")
-set(CMAKE_OBJCXX_FLAGS_INIT "-Xclang -fno-pch-timestamp")
-set(CMAKE_EXE_LINKER_FLAGS_INIT "-B/usr/lib/llvm-20/bin -fuse-ld=lld -L$ENV{APPLE_SWIFT_MACOSX_LIB} -L$ENV{CROSS_SDK}/usr/lib/swift")
+# With -faddrsig the linker knows which functions it may merge.
+set(CMAKE_C_FLAGS_INIT "-faddrsig")
+set(CMAKE_OBJC_FLAGS_INIT "-faddrsig")
+set(CMAKE_CXX_FLAGS_INIT "-faddrsig -Xclang -fno-pch-timestamp")
+set(CMAKE_OBJCXX_FLAGS_INIT "-faddrsig -Xclang -fno-pch-timestamp")
+
+# LLD takes each symbol from the first library that has it. libavif carries a part of the libyuv in tg_owt,
+# so tg_owt goes first.
+string(JOIN " " CMAKE_EXE_LINKER_FLAGS_INIT
+    -B$ENV{CROSS_TOOLS}/bin
+    -fuse-ld=lld
+    -L$ENV{CROSS_SWIFT}/macosx
+    -L$ENV{CROSS_SDK}/usr/lib/swift
+    -Wl,-x
+    -Wl,-fixup_chains
+    -Wl,--icf=safe_thunks
+    $ENV{CROSS_LIBRARIES}/tg_owt/out/Release/libtg_owt.a
+)
 
 set(CMAKE_CROSSCOMPILING_EMULATOR ${CMAKE_CURRENT_LIST_DIR}/emulator.sh)
 

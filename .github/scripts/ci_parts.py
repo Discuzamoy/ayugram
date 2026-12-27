@@ -3,7 +3,7 @@
 
 ci_parts.py plan <cache artifact> <parts>   decide whether this push needs them
 ci_parts.py pch                             build the precompiled headers (Windows)
-ci_parts.py build <part> <parts>            compile one part of the objects (Windows)
+ci_parts.py build <part> <parts>            compile one part of the objects (not with Xcode)
 
 Every part fills a ccache of its own. The main job compiles part 0, takes in
 the others and then runs the whole build, so a wrong plan or a lost part costs
@@ -125,8 +125,9 @@ def ninja(*arguments):
 
 
 def objects():
-    paths = set(output(*ninja("-t", "inputs", "all")).splitlines())
-    paths = sorted(path for path in paths if path.endswith(".obj"))
+    target = "all" if os.name == "nt" else "Telegram"
+    paths = set(output(*ninja("-t", "inputs", target)).splitlines())
+    paths = sorted(path for path in paths if path.endswith((".obj", ".o")))
     headers = [path for path in paths if "cmake_pch." in path]
     return headers, [path for path in paths if path not in set(headers)]
 

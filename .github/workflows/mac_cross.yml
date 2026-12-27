@@ -15,10 +15,52 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      count: ${{ steps.plan.outputs.count }}
+      parts: ${{ steps.plan.outputs.parts }}
+      icons: ${{ steps.icons.outputs.cache-hit }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Look for the icons.
+        id: icons
+        uses: actions/cache/restore@v6
+        with:
+          path: icons
+          key: macos-icons-${{ hashFiles('**/Telegram/Telegram/*.icon/**', '**/.github/scripts/mac_icons.sh') }}
+          lookup-only: true
+
+      - name: Plan.
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/ci_parts.py plan ccache-macos-cross-ARM64 8
+
+  # Only Xcode compiles icons, so a macOS machine does it when they change.
+  icons:
+    name: Icons
+    needs: plan
+    if: needs.plan.outputs.icons != 'true'
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: .github/scripts/mac_icons.sh icons
+
+      - uses: actions/cache/save@v6
+        with:
+          path: icons
+          key: macos-icons-${{ hashFiles('**/Telegram/Telegram/*.icon/**', '**/.github/scripts/mac_icons.sh') }}
+
   build:
     name: Build on Linux
+    needs: [plan, icons]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.icons.result != 'failure' }}
     runs-on: ubuntu-24.04-arm
-    env:
+    env: &env
       REPO_NAME: ayugram
       GH_TOKEN: ${{ github.token }}
       CCACHE_DIR: ${{ github.workspace }}/ccache
@@ -29,16 +71,20 @@ jobs:
       QT_RCC_SOURCE_DATE_OVERRIDE: "1767225600"
 
     steps:
-      - name: Machine.
-        run: nproc; free -g; df -h /; lscpu | grep 'Model name'
-
-      - name: Clone.
+      - &clone
+        name: Clone.
         uses: actions/checkout@v7
         with:
-          submodules: recursive
           path: ${{ env.REPO_NAME }}
 
-      - name: Libraries of the macOS build.
+      - &submodules
+        name: Submodules.
+        background: true
+        run: git -C "$REPO_NAME" submodule --quiet update --init --recursive --depth 1 --jobs 16
+
+      - &libraries
+        name: Libraries of the macOS build.
+        background: true
         uses: actions/cache/restore@v6
         with:
           path: |
@@ -47,31 +93,72 @@ jobs:
           key: macOS-libraries-${{ hashFiles(format('{0}/{1}', env.REPO_NAME, 'Telegram/build/prepare/prepare.py')) }}
           fail-on-cache-miss: true
 
-      - name: SDK, Swift and rcodesign.
-        uses: ShintoKosei/macos-cross-action/actions/setup@9d7f6deea0c14e351fa452d31274741a79d7600a
+      - &tools
+        name: Tools.
+        id: tools
+        background: true
+        uses: actions/cache/restore@v6
         with:
-          accept-apple-sdk-license: "true"
-          sdk-major-version: latest
-          deployment-target: "12.0"
-          install-swift: "true"
-          swift-version: 6.4.4
-          install-codesign-shim: "false"
-          work-dir: ${{ runner.temp }}/apple
+          path: cross/tools
+          key: macos-cross-tools-${{ hashFiles(format('{0}/.github/cross/tools.sh', env.REPO_NAME), format('{0}/Telegram/build/qt_version.py', env.REPO_NAME)) }}
 
-      - name: Tools.
+      - &apple
+        name: SDK.
+        background: true
+        run: python3 "$REPO_NAME/.github/cross/apple.py" cross/apple
+
+      # Linux Qt links to OpenGL, and its shader compiler loads EGL.
+      - &packages
+        name: Packages and Rust.
+        background: true
         run: |
-          echo "CROSS_RCODESIGN=$(find "$RUNNER_TOOL_CACHE/rcodesign" -name rcodesign -type f | head -1)" >> "$GITHUB_ENV"
+          rust="$(sed -n "s/^rustToolchain = '\(.*\)'/\1/p" "$REPO_NAME/Telegram/build/prepare/prepare.py")"
+          echo "RUSTUP_TOOLCHAIN=$rust" >> "$GITHUB_ENV"
+          rustup toolchain install "$rust" --profile minimal --target aarch64-apple-darwin &
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libegl1 libgl-dev libopengl-dev liblzma-dev libssl-dev > /dev/null
+          wait $!
+
+      - &ccache
+        name: Restore compiler cache.
+        background: true
+        run: bash "$REPO_NAME/.github/scripts/ccache.sh" restore ccache-macos-cross-ARM64
+
+      - &ready
+        name: Wait for all of it.
+        wait-all:
+
+      - &fetch_tools
+        name: Download the tools.
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: |
+          "$REPO_NAME/.github/cross/tools.sh"
+
+      - name: Save the tools.
+        if: steps.tools.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: cross/tools
+          key: ${{ steps.tools.outputs.cache-primary-key }}
+
+      - &setup
+        name: Set up.
+        run: |
           "$REPO_NAME/.github/cross/setup.sh"
 
-      - name: Restore compiler cache.
-        run: bash "$REPO_NAME/.github/scripts/ccache.sh" restore ccache-macos-cross-${{ runner.arch }}
+      - &host
+        name: Code generators for Linux.
+        run: |
+          cmake -S "$REPO_NAME/.github/cross/host" -B cross/host -GNinja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$CROSS_TOOLS/qt" -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build cross/host
 
-      - name: Configure.
+      - &configure
+        name: Configure.
         run: |
           cd "$REPO_NAME/Telegram"
           number="$(git log -1 --format=%ct)"
-          # LLD takes each symbol from the first library that has it. libavif carries a part of the libyuv in
-          # tg_owt, so tg_owt goes first.
+          echo "AYU_BUILD_NUMBER=$number" >> "$GITHUB_ENV"
           # CMake knows that it builds for Apple only after project(), but the project asks before.
           ./configure.sh \
             -D CMAKE_TOOLCHAIN_FILE="$PWD/../.github/cross/toolchain.cmake" \
@@ -85,47 +172,46 @@ jobs:
             -D TDESKTOP_API_ID=2040 \
             -D TDESKTOP_API_HASH=b18441a1ff607e10a989891a5462e627 \
             -D AYU_BUILD_NUMBER="$number" \
-            -D TDESKTOP_CARGO="$PWD/../.github/scripts/cached_cargo.py" \
-            -D CMAKE_EXE_LINKER_FLAGS="-B/usr/lib/llvm-20/bin -fuse-ld=lld -L$APPLE_SWIFT_MACOSX_LIB -L$CROSS_SDK/usr/lib/swift -Wl,-x -Wl,--error-limit=0 $CROSS_LIBRARIES/tg_owt/out/Release/libtg_owt.a" ||
+            -D TDESKTOP_CARGO="$PWD/../.github/scripts/cached_cargo.py" ||
             { tail -150 ../out/CMakeFiles/CMakeConfigureLog.yaml; exit 1; }
 
-      # For comparing the compiler options with Xcode's.
-      - name: List the commands.
-        run: |
-          ninja -C "$REPO_NAME/out" -f build-Release.ninja -t commands Telegram > "$RUNNER_TEMP/commands.txt"
-          "$CROSS_LLVM/clang" --version >> "$RUNNER_TEMP/commands.txt"
+      - name: Compile the first part.
+        if: needs.plan.outputs.count > 0
+        run: cd "$REPO_NAME" && python3 .github/scripts/ci_parts.py build 0 ${{ needs.plan.outputs.count }}
 
-      - uses: actions/upload-artifact@v7
-        with:
-          name: commands
-          path: ${{ runner.temp }}/commands.txt
-          retention-days: 7
+      - name: Take in the other parts.
+        if: needs.plan.outputs.count > 0
+        run: |
+          bash "$REPO_NAME/.github/scripts/ccache.sh" parts ${{ needs.plan.outputs.count }} "Part"
+          echo "remote_storage = file://$RUNNER_TEMP/ccache-parts" >> "$CCACHE_DIR/ccache.conf"
 
       - name: Build.
         id: build
-        run: cmake --build "$REPO_NAME/out" --config Release --target Telegram -- -k 0
+        run: cmake --build "$REPO_NAME/out" --config Release --target Telegram -- -d keeprsp
 
       # For trying linker options elsewhere. Nothing of Apple's SDK goes in.
       - name: Pack what is linked.
         run: |
           python3 - <<'PY'
           import os, shlex, subprocess
-          out = os.environ["GITHUB_WORKSPACE"] + "/ayugram/out"
-          command = [line for line in open(os.environ["RUNNER_TEMP"] + "/commands.txt") if " -o AyuGram.app/" in line or "/MacOS/AyuGram " in line][-1]
-          words = shlex.split(command)
-          os.chdir(out)
-          files = sorted({os.path.realpath(word) for word in words if word.endswith((".o", ".a")) and os.path.isfile(word) and "/apple/" not in word})
+          os.chdir(os.environ["GITHUB_WORKSPACE"] + "/ayugram/out")
+          command = subprocess.run(["ninja", "-f", "build-Release.ninja", "-t", "commands", "-s", "Telegram"], stdout=subprocess.PIPE, text=True).stdout
           open("/tmp/link.txt", "w").write(command)
-          open("/tmp/files.txt", "w").write("/tmp/link.txt\n" + "\n".join(files) + "\n")
+          words = shlex.split(open("CMakeFiles/Telegram.Release.rsp").read())
+          files = sorted({os.path.realpath(word) for word in words if word.endswith((".o", ".a")) and os.path.isfile(word) and "/apple/" not in word})
+          open("/tmp/files.txt", "w").write("/tmp/link.txt\n" + os.getcwd() + "/CMakeFiles/Telegram.Release.rsp\n" + "\n".join(files) + "\n")
           print(len(files), sum(map(os.path.getsize, files)))
           PY
           tar -cf - -T /tmp/files.txt | zstd -T0 -3 -o "$RUNNER_TEMP/link.tar.zst"
+          find Libraries ThirdParty -type f -printf '%s %p\n' | sort -rn > "$RUNNER_TEMP/libraries.txt"
 
       - uses: actions/upload-artifact@v7
         with:
           name: link
-          path: ${{ runner.temp }}/link.tar.zst
-          compression-level: 0
+          path: |
+            ${{ runner.temp }}/link.tar.zst
+            ${{ runner.temp }}/libraries.txt
+          compression-level: 1
           retention-days: 2
 
       - name: Pack compiler cache.
@@ -136,46 +222,106 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
         uses: actions/upload-artifact@v7
         with:
-          name: ccache-macos-cross-${{ runner.arch }}
+          name: ccache-macos-cross-ARM64
           path: ${{ runner.temp }}/ccache.tar
           compression-level: 0
           retention-days: 14
 
-      # Only Xcode compiles icons. They rarely change, so the last nightly's stand in.
-      # The certificate is made here and thrown away. It shows that a signature made on Linux holds.
-      - name: Icons and signature.
+      - name: Icons.
+        uses: actions/cache/restore@v6
+        with:
+          path: icons
+          key: macos-icons-${{ hashFiles('**/Telegram/Telegram/*.icon/**', '**/.github/scripts/mac_icons.sh') }}
+          fail-on-cache-miss: true
+
+      - name: Sign.
+        env:
+          MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
         run: |
-          id="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=AyuGram&per_page=20" \
-            --jq '[.artifacts[] | select((.expired | not) and .workflow_run.head_branch == "dev")][0].id')"
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > nightly.zip
-          unzip -qo nightly.zip -d nightly
-          cd "$REPO_NAME/out/Release"
-          contents=AyuGram.app/Contents
-          cp "$GITHUB_WORKSPACE/nightly/AyuGram.app/Contents/Resources/"{Assets.car,AppIcon-Default.icns} $contents/Resources/
-          # Xcode's icon compiler writes the names of the icons without a suffix.
-          sed -i 's/>AppIcon-Default\.icns</>AppIcon-Default</' $contents/Info.plist
-          printf 'APPL????' > $contents/PkgInfo
-          openssl req -x509 -newkey rsa:2048 -nodes -keyout "$RUNNER_TEMP/key.pem" -out "$RUNNER_TEMP/cert.pem" -days 30 \
-            -subj "/CN=Linux trial" -addext keyUsage=critical,digitalSignature -addext extendedKeyUsage=critical,codeSigning
-          cat "$RUNNER_TEMP/key.pem" "$RUNNER_TEMP/cert.pem" > "$RUNNER_TEMP/both.pem"
-          plists="$GITHUB_WORKSPACE/$REPO_NAME/Telegram/Telegram"
-          sign() { "$CROSS_RCODESIGN" sign --pem-file "$RUNNER_TEMP/both.pem" "$@"; }
-          sign --entitlements-xml-path "$plists/Telegram.entitlements" $contents/Frameworks/Updater
-          sign --entitlements-xml-path "$plists/TelegramWidgetHelperDirect.entitlements" \
-            --binary-identifier com.tdesktop.Telegram.WidgetHelper --code-signature-flags runtime $contents/Helpers/TelegramWidgetHelper
-          sign --shallow --entitlements-xml-path "$plists/Telegram.entitlements" AyuGram.app
-          find AyuGram.app -type f -exec ls -l {} +
-          tar -cf "$RUNNER_TEMP/app.tar" AyuGram.app
+          "$REPO_NAME/.github/cross/finish.sh" "$REPO_NAME/out/Release/AyuGram.app" icons
+          find "$REPO_NAME/out/Release/AyuGram.app" -type f -exec ls -l {} +
+          tar -cf app.tar -C "$REPO_NAME/out/Release" AyuGram.app
 
       - uses: actions/upload-artifact@v7
         with:
           name: AyuGram-cross
-          path: ${{ runner.temp }}/app.tar
+          path: app.tar
           retention-days: 7
+
+      # With keys that nobody trusts, so this package can't reach anyone.
+      - name: Pack update.
+        run: |
+          "$REPO_NAME/.github/cross/test_keys.sh" "$RUNNER_TEMP/keys"
+          mkdir update
+          cd "$REPO_NAME/out/Release"
+          "$CROSS_HOST_TOOLS/Packer" \
+            -version "$(awk '$1 == "AppVersion" { print $2 }' ../../Telegram/build/version)" \
+            -target mac -path AyuGram.app -arch arm64 \
+            -channel stable -counter "$AYU_BUILD_NUMBER" \
+            -keys-loc "$RUNNER_TEMP/keys" -local-key "$RUNNER_TEMP/keys/channel.pem" -local-key-id test
+          mv td-update-* "$GITHUB_WORKSPACE/update/"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: update-with-test-key
+          path: update/
+          compression-level: 0
+          retention-days: 7
+
+  parts:
+    name: Part ${{ matrix.part }}
+    needs: plan
+    if: needs.plan.outputs.count > 0
+    runs-on: ubuntu-24.04-arm
+    # The main job compiles what a lost part was to.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.plan.outputs.parts) }}
+    env: *env
+    steps:
+      - *clone
+      - *submodules
+      - *libraries
+      - *tools
+      - *apple
+      - *packages
+      - *ccache
+      - *ready
+      - *fetch_tools
+      - *setup
+      - *host
+      - *configure
+
+      - name: Compile this part.
+        run: |
+          echo "remote_storage = file://$RUNNER_TEMP/ccache-part" >> "$CCACHE_DIR/ccache.conf"
+          cd "$REPO_NAME" && python3 .github/scripts/ci_parts.py build ${{ matrix.part }} ${{ needs.plan.outputs.count }}
+
+      - name: Pack this part.
+        if: ${{ !cancelled() }}
+        run: |
+          ccache --show-stats
+          cd "$RUNNER_TEMP"
+          mkdir -p ccache-part
+          tar -cf ccache-part.tar -C ccache-part .
+          ls -l ccache-part.tar
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: ccache-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/ccache-part.tar
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
 
   start:
     name: Compare on ${{ matrix.os }}
     needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -206,10 +352,15 @@ jobs:
           find xcode -type f \( -path '*/Helpers/*' -o -path '*/Frameworks/*' \) -exec chmod +x {} +
           codesign --verify --deep --strict --verbose=2 linux/AyuGram.app
           python3 source/Telegram/build/sign_mac.py --check linux/AyuGram.app
+          # What macOS remembers of the nightly has to fit the app from Linux too, or its permissions are gone.
+          for code in . Contents/Helpers/TelegramWidgetHelper Contents/Frameworks/Updater; do
+            codesign -d -r- xcode/AyuGram.app/$code 2> /dev/null | sed -n 's/^designated => //p' > requirement.txt
+            cat requirement.txt
+            codesign --verify -R requirement.txt linux/AyuGram.app/$code
+          done
           for app in linux xcode; do
-            codesign -d -r- $app/AyuGram.app
-            codesign -dvv $app/AyuGram.app/Contents/Helpers/TelegramWidgetHelper 2>&1 | grep -E '^(Identifier|CodeDirectory)'
             size -m $app/AyuGram.app/Contents/MacOS/AyuGram | grep -E '^Segment|total'
+            xcrun assetutil --info $app/AyuGram.app/Contents/Resources/Assets.car > $app-icons.txt || true
           done
 
       - name: Start both.

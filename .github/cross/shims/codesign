@@ -83,7 +83,7 @@ def sign(path, arguments):
 
     if value("--sign") != "-":
         sys.exit("only ad-hoc signing is supported here")
-    command = [os.environ["CROSS_RCODESIGN"], "sign"]
+    command = [os.environ["CROSS_TOOLS"] + "/bin/rcodesign", "sign"]
     if value("--options"):
         command += ["--code-signature-flags", value("--options")]
     if value("--identifier"):

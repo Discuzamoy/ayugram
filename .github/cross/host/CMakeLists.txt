@@ -38,3 +38,15 @@ add_executable(zxcvbn_translit
     ${telegram}/SourceFiles/ui/passcode_strength_translit.cpp
 )
 target_include_directories(zxcvbn_translit PRIVATE ${telegram}/SourceFiles)
+
+find_package(LibLZMA REQUIRED)
+find_package(OpenSSL REQUIRED)
+find_package(ZLIB REQUIRED)
+add_executable(Packer
+    ${telegram}/SourceFiles/_other/packer.cpp
+    ${telegram}/SourceFiles/core/update_verify.cpp
+)
+target_include_directories(Packer PRIVATE ${telegram}/SourceFiles)
+target_compile_definitions(Packer PRIVATE PACKER_DISABLE_PRIVATE PACKER_USE_PACKAGED)
+target_compile_options(Packer PRIVATE -Wno-deprecated-declarations)
+target_link_libraries(Packer PRIVATE Qt6::Core LibLZMA::LibLZMA OpenSSL::Crypto ZLIB::ZLIB)
