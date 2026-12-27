@@ -36,6 +36,7 @@ set(CMAKE_OBJC_FLAGS_INIT "-faddrsig")
 set(CMAKE_CXX_FLAGS_INIT "-faddrsig -Xclang -fno-pch-timestamp")
 set(CMAKE_OBJCXX_FLAGS_INIT "-faddrsig -Xclang -fno-pch-timestamp")
 
+# With --icf=safe_thunks the app ends right after it starts.
 # LLD takes each symbol from the first library that has it. libavif carries a part of the libyuv in tg_owt,
 # so tg_owt goes first.
 string(JOIN " " CMAKE_EXE_LINKER_FLAGS_INIT
@@ -45,7 +46,8 @@ string(JOIN " " CMAKE_EXE_LINKER_FLAGS_INIT
     -L$ENV{CROSS_SDK}/usr/lib/swift
     -Wl,-x
     -Wl,-fixup_chains
-    -Wl,--icf=safe_thunks
+    -Wl,-dead_strip
+    -Wl,--icf=safe
     -Wl,--slop_scale=1024
     $ENV{CROSS_LIBRARIES}/tg_owt/out/Release/libtg_owt.a
 )
