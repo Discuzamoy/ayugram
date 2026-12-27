@@ -65,15 +65,15 @@ runtime="$("$llvm/clang" -print-resource-dir)/lib/darwin"
 mkdir -p "$runtime"
 cp "$APPLE_CLANG_RT_OSX" "$runtime/libclang_rt.osx.a"
 
-# Swift needs Apple's compatibility libraries and module shims in one folder with its own Clang headers.
+# Swift finds Apple's compatibility libraries, its own Clang headers and the module shims in one folder.
+# With this SDK it looks for each shim module only in a folder of the same name.
 swift="$work/swift"
 mkdir -p "$swift"
-for entry in "$APPLE_SWIFT_MACOSX_LIB/.."/* "$llvm/../lib/swift"/{shims,apinotes}; do
-	[ -e "$swift/${entry##*/}" ] || [ ! -e "$entry" ] || ln -s "$(realpath "$entry")" "$swift/"
-done
-rm -f "$swift/clang"
+ln -s "$APPLE_SWIFT_MACOSX_LIB" "$swift/macosx"
 ln -s "$("$llvm/clang" -print-resource-dir)" "$swift/clang"
-ls -l "$swift"
+for name in shims $(sed -nE 's/^module ([A-Za-z_]+).*/\1/p' "$SDKROOT/usr/lib/swift/shims/module.modulemap"); do
+	ln -s "$SDKROOT/usr/lib/swift/shims" "$swift/$name"
+done
 
 shims="$work/shims"
 cp -R "$here/shims" "$shims"

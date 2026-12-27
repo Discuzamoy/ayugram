@@ -5,7 +5,6 @@ name: macOS on Linux
 on:
   push:
     branches: [k/project-thread-otwset]
-    paths-ignore: [.github/workflows/swift_probe.yml]
 
 permissions:
   actions: read
@@ -127,4 +126,48 @@ jobs:
         with:
           name: AyuGram-cross-${{ runner.arch }}
           path: ${{ runner.temp }}/app.tar
+          retention-days: 7
+
+  start:
+    name: Start it on macOS
+    needs: build
+    runs-on: macos-26
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: AyuGram-cross-X64
+
+      - name: Signature.
+        run: |
+          tar -xf app.tar
+          codesign --verify --deep --strict --verbose=2 AyuGram.app
+          for file in AyuGram.app AyuGram.app/Contents/Helpers/TelegramWidgetHelper AyuGram.app/Contents/Frameworks/Updater; do
+            codesign -dvvv "$file" 2>&1 | grep -E '^(Identifier|CDHash|Signature|CodeDirectory|TeamIdentifier)'
+            vtool -show-build "$(test -d "$file" && echo "$file/Contents/MacOS/AyuGram" || echo "$file")" | grep -E 'minos|sdk'
+          done
+
+      - name: Start.
+        run: |
+          mkdir data
+          AyuGram.app/Contents/MacOS/AyuGram -workdir "$PWD/data" > out.txt 2>&1 &
+          app=$!
+          for second in 10 25; do
+            sleep $((second == 10 ? 10 : 15))
+            screencapture -x "screen-$second.png"
+          done
+          tail -40 data/log.txt out.txt || true
+          if kill -0 $app; then echo "Still running after 25 s"; ps -o rss,etime,command -p $app; kill $app; else echo "It ended"; exit 1; fi
+
+      - if: ${{ !cancelled() }}
+        run: cp ~/Library/Logs/DiagnosticReports/*.ips . 2> /dev/null || true
+
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: start-on-macos
+          path: |
+            *.png
+            *.ips
+            out.txt
+            data/log.txt
           retention-days: 7
