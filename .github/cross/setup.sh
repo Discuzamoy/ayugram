@@ -60,6 +60,12 @@ cmake --build "$work/host" >> "$work/host.log" 2>&1 || { tail -50 "$work/host.lo
 
 rustup toolchain install "$rust" --profile minimal --target aarch64-apple-darwin
 
+# cached_cargo.py takes Rust from the libraries, where it is the one for macOS.
+rm -rf "$GITHUB_WORKSPACE/ThirdParty/rust"
+mkdir -p "$GITHUB_WORKSPACE/ThirdParty/rust"
+ln -s "$HOME/.cargo" "$GITHUB_WORKSPACE/ThirdParty/rust/cargo"
+ln -s "$HOME/.rustup" "$GITHUB_WORKSPACE/ThirdParty/rust/rustup"
+
 # Clang looks for its macOS runtime among its own files.
 runtime="$("$llvm/clang" -print-resource-dir)/lib/darwin"
 mkdir -p "$runtime"

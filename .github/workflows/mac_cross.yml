@@ -16,9 +16,9 @@ concurrency:
 
 jobs:
   build:
-    name: Build on x64
-    runs-on: ubuntu-24.04
-    env: &env
+    name: Build on Linux
+    runs-on: ubuntu-24.04-arm
+    env:
       REPO_NAME: ayugram
       GH_TOKEN: ${{ github.token }}
       CCACHE_DIR: ${{ github.workspace }}/ccache
@@ -28,7 +28,7 @@ jobs:
       CCACHE_MAXSIZE: 12G
       QT_RCC_SOURCE_DATE_OVERRIDE: "1767225600"
 
-    steps: &steps
+    steps:
       - name: Machine.
         run: nproc; free -g; df -h /; lscpu | grep 'Model name'
 
@@ -70,6 +70,8 @@ jobs:
         run: |
           cd "$REPO_NAME/Telegram"
           number="$(git log -1 --format=%ct)"
+          # LLD takes each symbol from the first library that has it. libavif carries a part of the libyuv in
+          # tg_owt, so tg_owt goes first.
           # CMake knows that it builds for Apple only after project(), but the project asks before.
           ./configure.sh \
             -D CMAKE_TOOLCHAIN_FILE="$PWD/../.github/cross/toolchain.cmake" \
@@ -83,8 +85,8 @@ jobs:
             -D TDESKTOP_API_ID=2040 \
             -D TDESKTOP_API_HASH=b18441a1ff607e10a989891a5462e627 \
             -D AYU_BUILD_NUMBER="$number" \
-            -D TDESKTOP_CARGO="$HOME/.cargo/bin/cargo" \
-            -D CMAKE_EXE_LINKER_FLAGS="-B/usr/lib/llvm-20/bin -fuse-ld=lld -L$APPLE_SWIFT_MACOSX_LIB -L$CROSS_SDK/usr/lib/swift -Wl,-x" ||
+            -D TDESKTOP_CARGO="$PWD/../.github/scripts/cached_cargo.py" \
+            -D CMAKE_EXE_LINKER_FLAGS="-B/usr/lib/llvm-20/bin -fuse-ld=lld -L$APPLE_SWIFT_MACOSX_LIB -L$CROSS_SDK/usr/lib/swift -Wl,-x -Wl,--error-limit=0 $CROSS_LIBRARIES/tg_owt/out/Release/libtg_owt.a" ||
             { tail -150 ../out/CMakeFiles/CMakeConfigureLog.yaml; exit 1; }
 
       - name: Build.
@@ -105,44 +107,53 @@ jobs:
           retention-days: 14
 
       # Only Xcode compiles icons. They rarely change, so the last nightly's stand in.
-      - name: Icons and ad-hoc signature.
+      # The certificate is made here and thrown away. It shows that a signature made on Linux holds.
+      - name: Icons and signature.
         run: |
           id="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=AyuGram&per_page=20" \
             --jq '[.artifacts[] | select((.expired | not) and .workflow_run.head_branch == "dev")][0].id')"
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > nightly.zip
           unzip -qo nightly.zip -d nightly
           cd "$REPO_NAME/out/Release"
-          cp "$GITHUB_WORKSPACE/nightly/AyuGram.app/Contents/Resources/"{Assets.car,AppIcon-Default.icns} AyuGram.app/Contents/Resources/
-          "$CROSS_RCODESIGN" sign --shallow --code-signature-flags runtime \
-            --entitlements-xml-path "$GITHUB_WORKSPACE/$REPO_NAME/Telegram/Telegram/Telegram.entitlements" AyuGram.app
+          contents=AyuGram.app/Contents
+          cp "$GITHUB_WORKSPACE/nightly/AyuGram.app/Contents/Resources/"{Assets.car,AppIcon-Default.icns} $contents/Resources/
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout "$RUNNER_TEMP/key.pem" -out "$RUNNER_TEMP/cert.pem" -days 30 \
+            -subj "/CN=Linux trial" -addext keyUsage=critical,digitalSignature -addext extendedKeyUsage=critical,codeSigning
+          cat "$RUNNER_TEMP/key.pem" "$RUNNER_TEMP/cert.pem" > "$RUNNER_TEMP/both.pem"
+          plists="$GITHUB_WORKSPACE/$REPO_NAME/Telegram/Telegram"
+          sign() { "$CROSS_RCODESIGN" sign --pem-file "$RUNNER_TEMP/both.pem" "$@"; }
+          sign --entitlements-xml-path "$plists/Telegram.entitlements" $contents/Frameworks/Updater
+          sign --entitlements-xml-path "$plists/TelegramWidgetHelperDirect.entitlements" \
+            --code-signature-flags runtime $contents/Helpers/TelegramWidgetHelper
+          sign --shallow --entitlements-xml-path "$plists/Telegram.entitlements" AyuGram.app
           find AyuGram.app -type f -exec ls -l {} +
           tar -cf "$RUNNER_TEMP/app.tar" AyuGram.app
 
       - uses: actions/upload-artifact@v7
         with:
-          name: AyuGram-cross-${{ runner.arch }}
+          name: AyuGram-cross
           path: ${{ runner.temp }}/app.tar
           retention-days: 7
-
-  build-arm:
-    name: Build on ARM
-    runs-on: ubuntu-24.04-arm
-    env: *env
-    steps: *steps
 
   start:
     name: Start it on macOS
     needs: build
     runs-on: macos-26
     steps:
+      - uses: actions/checkout@v7
+        with:
+          path: source
+
       - uses: actions/download-artifact@v8
         with:
-          name: AyuGram-cross-X64
+          name: AyuGram-cross
 
       - name: Signature.
         run: |
           tar -xf app.tar
           codesign --verify --deep --strict --verbose=2 AyuGram.app
+          codesign -d -r- AyuGram.app
+          python3 source/Telegram/build/sign_mac.py --check AyuGram.app
           for file in AyuGram.app AyuGram.app/Contents/Helpers/TelegramWidgetHelper AyuGram.app/Contents/Frameworks/Updater; do
             codesign -dvvv "$file" 2>&1 | grep -E '^(Identifier|CDHash|Signature|CodeDirectory|TeamIdentifier)'
             vtool -show-build "$(test -d "$file" && echo "$file/Contents/MacOS/AyuGram" || echo "$file")" | grep -E 'minos|sdk'
