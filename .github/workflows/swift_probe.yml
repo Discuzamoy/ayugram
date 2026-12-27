@@ -1,0 +1,47 @@
+name: Swift probe
+
+on:
+  push:
+    branches: [k/project-thread-otwset]
+    paths: [.github/workflows/swift_probe.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: ShintoKosei/macos-cross-action/actions/setup@9d7f6deea0c14e351fa452d31274741a79d7600a
+        with:
+          accept-apple-sdk-license: "true"
+          sdk-major-version: latest
+          deployment-target: "12.0"
+          install-swift: "true"
+          swift-version: 6.4.4
+          install-codesign-shim: "false"
+          work-dir: ${{ runner.temp }}/apple
+      - run: |
+          set +e
+          L="$(dirname "$(command -v swiftc)")"
+          ls -ld "$SDKROOT"/usr/lib/swift/{shims,apinotes,clang}; ls "$SDKROOT/usr/lib/swift/shims" "$SDKROOT/usr/lib/swift/apinotes"
+          grep -rlI 'SwiftShims' "$SDKROOT/usr/lib/swift" "$SDKROOT/usr/include" --include=*.modulemap --include=*.apinotes --include=*.yaml
+          ls -la "$L/../lib/swift/shims" | head -5
+          cat "$SDKROOT/SDKSettings.json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("Version"), sorted(d))'
+          echo 'let a = 1' > p.swift
+          printf 'import Foundation\nprint(Locale.current.identifier)\n' > f.swift
+          R=$RUNNER_TEMP/res; mkdir $R; ln -s "$L/../lib/swift/shims" $R/shims; ln -s "$APPLE_SWIFT_MACOSX_LIB" $R/macosx; ln -s "$("$L/clang" -print-resource-dir)" $R/clang
+          T="-target arm64-apple-macosx12.0 -sdk $SDKROOT -c -o p.o"
+          t() { rm -rf mc; echo "::group::$1"; shift; "$@" 2>&1 | grep -E 'error|note|warning|Swift[S]hims' | cut -c1-400 | sort -u | head -25; echo "exit ${PIPESTATUS[0]}"; echo "::endgroup::"; }
+          t plain swiftc -module-cache-path mc $T p.swift
+          t resource swiftc -resource-dir $R -module-cache-path mc $T p.swift
+          t cleanenv env -u SDKROOT -u MACOSX_DEPLOYMENT_TARGET -u MACOSX_SDKROOT swiftc -resource-dir $R -module-cache-path mc $T p.swift
+          t include swiftc -resource-dir $R -module-cache-path mc -Xcc -I$R/shims $T p.swift
+          t modulemap swiftc -resource-dir $R -module-cache-path mc -Xcc -fmodule-map-file=$R/shims/module.modulemap $T p.swift
+          t implicit swiftc -no-explicit-module-build -resource-dir $R -module-cache-path mc $T p.swift
+          t explicit swiftc -explicit-module-build -resource-dir $R -module-cache-path mc $T p.swift
+          t remarks swiftc -resource-dir $R -module-cache-path mc -Rmodule-loading -Rclang-importer -Xcc -v $T p.swift
+          rm -rf mc; strace -V > /dev/null || sudo apt-get install -y -qq strace
+          strace -f -e trace=file -o st swiftc -resource-dir $R -module-cache-path mc $T p.swift > /dev/null 2>&1
+          grep -iE 'shims' st | cut -c1-260 | sort | uniq -c | sort -rn | head -40
+          for v in "" "-Xcc -I$R/shims" "-Xcc -fmodule-map-file=$R/shims/module.modulemap"; do t "foundation $v" swiftc -resource-dir $R -module-cache-path mc $v $T f.swift; done

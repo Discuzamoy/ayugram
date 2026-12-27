@@ -5,6 +5,7 @@ name: macOS on Linux
 on:
   push:
     branches: [k/project-thread-otwset]
+    paths-ignore: [.github/workflows/swift_probe.yml]
 
 permissions:
   actions: read
