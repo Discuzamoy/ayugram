@@ -29,7 +29,7 @@ set(CMAKE_INSTALL_NAME_TOOL ${cross_shims}/install_name_tool CACHE FILEPATH "")
 # A precompiled header with its time inside would never hit the compiler cache.
 set(CMAKE_CXX_FLAGS_INIT "-Xclang -fno-pch-timestamp")
 set(CMAKE_OBJCXX_FLAGS_INIT "-Xclang -fno-pch-timestamp")
-set(CMAKE_EXE_LINKER_FLAGS_INIT "--ld-path=/usr/lib/llvm-20/bin/ld64.lld -L$ENV{APPLE_SWIFT_MACOSX_LIB}")
+set(CMAKE_EXE_LINKER_FLAGS_INIT "-B/usr/lib/llvm-20/bin -fuse-ld=lld -L$ENV{APPLE_SWIFT_MACOSX_LIB}")
 
 set(CMAKE_CROSSCOMPILING_EMULATOR ${CMAKE_CURRENT_LIST_DIR}/emulator.sh)
 

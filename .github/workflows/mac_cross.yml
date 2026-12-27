@@ -87,7 +87,8 @@ jobs:
             -D TDESKTOP_API_HASH=b18441a1ff607e10a989891a5462e627 \
             -D AYU_BUILD_NUMBER="$number" \
             -D TDESKTOP_CARGO="$HOME/.cargo/bin/cargo" \
-            -D CMAKE_EXE_LINKER_FLAGS="--ld-path=/usr/lib/llvm-20/bin/ld64.lld -L$APPLE_SWIFT_MACOSX_LIB -Wl,-x"
+            -D CMAKE_EXE_LINKER_FLAGS="-B/usr/lib/llvm-20/bin -fuse-ld=lld -L$APPLE_SWIFT_MACOSX_LIB -Wl,-x" ||
+            { tail -150 ../out/CMakeFiles/CMakeConfigureLog.yaml; exit 1; }
 
       - name: Build.
         id: build
