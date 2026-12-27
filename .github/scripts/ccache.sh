@@ -24,6 +24,28 @@ fi
 # The numbers of the language keys, without which a new key renumbers the ones after it.
 generated="$(cd "$(dirname "$0")/../.." && pwd)/out/Telegram/gen"
 
+# Downloads an artifact. On Linux eight pieces come at once, which is about three times as fast.
+download() {
+	if [ "$RUNNER_OS" != Linux ]; then
+		gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" > "$2"
+		return
+	fi
+	local url size piece
+	url="$(curl -sSf --retry 5 -o /dev/null -w '%{redirect_url}' -H "Authorization: Bearer $GH_TOKEN" \
+		"https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip")" || return 1
+	size="$(curl -sSf --retry 5 -r 0-0 -D - -o /dev/null "$url" | tr -d '\r' \
+		| sed -n 's#^[Cc]ontent-[Rr]ange: bytes 0-0/##p')" || return 1
+	[ -n "$size" ] || return 1
+	piece=$((size / 8 + 1))
+	truncate -s "$size" "$2"
+	seq 0 7 | URL="$url" xargs -P 8 -I{} bash -c 'set -o pipefail
+		for try in 1 2 3; do
+			curl -sSf -r $(({} * '$piece'))-$(({} * '$piece' + '$piece' - 1)) "$URL" \
+				| dd of="$0" bs=1M seek=$(({} * '$piece')) oflag=seek_bytes conv=notrunc iflag=fullblock status=none && exit
+		done
+		exit 1' "$2"
+}
+
 case "${1:-}" in
 install)
 	case "$RUNNER_OS" in
@@ -66,7 +88,7 @@ restore)
 		exit 0
 	fi
 	cd "$RUNNER_TEMP"
-	if ! gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > ccache-restore.zip \
+	if ! download "$id" ccache-restore.zip \
 		|| ! "${unzip[@]}" ccache-restore.zip \
 		|| ! "$tar" -xf ccache.tar -C "$CCACHE_DIR"; then
 		echo "::warning::The compiler cache could not be restored: everything is compiled."
@@ -94,7 +116,7 @@ parts)
 		for part in $left; do
 			id="$(awk -v name="ccache-part-$part" '$1 == name { print $2 }' <<< "$found" | tail -1)"
 			if [ -n "$id" ] \
-				&& gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > part.zip \
+				&& download "$id" part.zip \
 				&& "${unzip[@]}" part.zip && "$tar" -xf ccache-part.tar -C "$parts"; then
 				echo "$(date +%T) Part $part is here."
 			else
@@ -114,7 +136,7 @@ pack)
 	# WHY: at its size limit ccache empties one directory after another, and what
 	# this build used goes with it. By age, only what no recent build used goes.
 	for age in 3d 1d 10800s; do
-		[ "$(du -sm "$CCACHE_DIR" | cut -f1)" -gt 3000 ] || break
+		[ "$(du -sm "$CCACHE_DIR" | cut -f1)" -gt "${CCACHE_KEEP_MB:-3000}" ] || break
 		ccache --evict-older-than "$age" > /dev/null
 	done
 	ccache --show-stats --verbose

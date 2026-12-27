@@ -68,6 +68,7 @@ jobs:
       CCACHE_DEPEND: "true"
       CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
       CCACHE_MAXSIZE: 12G
+      CCACHE_KEEP_MB: 1600
       QT_RCC_SOURCE_DATE_OVERRIDE: "1767225600"
 
     steps:
@@ -97,15 +98,13 @@ jobs:
           echo "host=$key" >> "$GITHUB_OUTPUT"
 
       - &libraries
-        name: Libraries of the macOS build.
+        name: Libraries.
+        id: libraries
         background: true
         uses: actions/cache/restore@v6
         with:
-          path: |
-            Libraries
-            ThirdParty
-          key: macOS-libraries-${{ hashFiles(format('{0}/{1}', env.REPO_NAME, 'Telegram/build/prepare/prepare.py')) }}
-          fail-on-cache-miss: true
+          path: Libraries
+          key: macos-cross-libraries-${{ hashFiles(format('{0}/Telegram/build/prepare/prepare.py', env.REPO_NAME)) }}-${{ hashFiles(format('{0}/.github/cross/libraries.sh', env.REPO_NAME)) }}
 
       - &tools
         name: Tools.
@@ -159,6 +158,30 @@ jobs:
         with:
           path: cross/tools
           key: ${{ steps.tools.outputs.cache-primary-key }}
+
+      - &all_libraries
+        name: Libraries of the macOS build.
+        if: steps.libraries.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            Libraries
+            ThirdParty
+          key: macOS-libraries-${{ hashFiles(format('{0}/{1}', env.REPO_NAME, 'Telegram/build/prepare/prepare.py')) }}
+          fail-on-cache-miss: true
+
+      - &fewer_libraries
+        name: Cut the libraries down.
+        if: steps.libraries.outputs.cache-hit != 'true'
+        run: |
+          "$REPO_NAME/.github/cross/libraries.sh" Libraries
+
+      - name: Save the libraries.
+        if: steps.libraries.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: Libraries
+          key: ${{ steps.libraries.outputs.cache-primary-key }}
 
       - &setup
         name: Set up.
@@ -218,47 +241,36 @@ jobs:
         id: build
         run: cmake --build "$REPO_NAME/out" --config Release --target Telegram -- -d keeprsp
 
-      # For trying linker options elsewhere. Nothing of Apple's SDK goes in.
-      - name: Pack what is linked.
-        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
+      # Which linker option breaks the start?
+      - name: Link in other ways.
         run: |
-          python3 - <<'PY'
-          import os, shlex, subprocess
-          os.chdir(os.environ["GITHUB_WORKSPACE"] + "/ayugram/out")
-          command = subprocess.run(["ninja", "-f", "build-Release.ninja", "-t", "commands", "-s", "Telegram"], stdout=subprocess.PIPE, text=True).stdout
-          open("/tmp/link.txt", "w").write(command)
-          words = shlex.split(open("CMakeFiles/Telegram.Release.rsp").read())
-          files = sorted({os.path.realpath(word) for word in words if word.endswith((".o", ".a")) and os.path.isfile(word) and "/apple/" not in word})
-          open("/tmp/files.txt", "w").write("/tmp/link.txt\n" + os.getcwd() + "/CMakeFiles/Telegram.Release.rsp\n" + "\n".join(files) + "\n")
-          print(len(files), sum(map(os.path.getsize, files)))
-          PY
-          cp "$REPO_NAME/out/build-Release.ninja" "$REPO_NAME/out/CMakeFiles/impl-Release.ninja" /tmp
-          printf '%s\n' /tmp/build-Release.ninja /tmp/impl-Release.ninja >> /tmp/files.txt
-          tar -cf - -T /tmp/files.txt | zstd -T0 -3 -o "$RUNNER_TEMP/link.tar.zst"
-          find Libraries ThirdParty -type f -printf '%s %p\n' | sort -rn > "$RUNNER_TEMP/libraries.txt"
+          mkdir variants
+          cd "$REPO_NAME/out"
+          link() {
+            name="$1"; shift
+            "$CROSS_LLVM/clang++" --target=arm64-apple-macosx12.0 -O3 -arch arm64 -isysroot "$CROSS_SDK" -mmacosx-version-min=12.0 \
+              -Wl,-search_paths_first -Wl,-headerpad_max_install_names -B"$CROSS_TOOLS/bin" -fuse-ld=lld \
+              -L"$CROSS_SWIFT/macosx" -L"$CROSS_SDK/usr/lib/swift" -Wl,--slop_scale=1024 "$@" \
+              "$CROSS_LIBRARIES/tg_owt/out/Release/libtg_owt.a" -Wl,-rpath,/usr/lib/swift -Wl,-rpath,@executable_path/../Frameworks \
+              @CMakeFiles/Telegram.Release.rsp -o "$GITHUB_WORKSPACE/variants/$name" 2>&1 | grep error || true
+          }
+          link plain &
+          link chained -Wl,-fixup_chains &
+          link safe -Wl,--icf=safe &
+          wait
+          link thunks -Wl,--icf=safe_thunks &
+          link dead -Wl,-dead_strip &
+          link dead_safe -Wl,-dead_strip -Wl,--icf=safe &
+          wait
+          ls -l "$GITHUB_WORKSPACE/variants"
+          tar -cf - -C "$GITHUB_WORKSPACE" variants | zstd -T0 -3 -o "$RUNNER_TEMP/variants.tar.zst"
 
       - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
         with:
-          name: link
-          path: |
-            ${{ runner.temp }}/link.tar.zst
-            ${{ runner.temp }}/libraries.txt
-          compression-level: 1
-          retention-days: 2
-
-      - name: Pack compiler cache.
-        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
-        run: bash "$REPO_NAME/.github/scripts/ccache.sh" pack
-
-      - name: Upload compiler cache.
-        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: ccache-macos-cross-ARM64
-          path: ${{ runner.temp }}/ccache.tar
+          name: variants
+          path: ${{ runner.temp }}/variants.tar.zst
           compression-level: 0
-          retention-days: 14
+          retention-days: 2
 
       - name: Icons.
         uses: actions/cache/restore@v6
@@ -282,6 +294,20 @@ jobs:
           path: app.tar
           retention-days: 7
 
+      - name: Pack compiler cache.
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
+        run: bash "$REPO_NAME/.github/scripts/ccache.sh" pack
+
+      - name: Upload compiler cache.
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
+        background: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: ccache-macos-cross-ARM64
+          path: ${{ runner.temp }}/ccache.tar
+          compression-level: 0
+          retention-days: 14
+
       # With keys that nobody trusts, so this package can't reach anyone.
       - name: Pack update.
         run: |
@@ -301,6 +327,8 @@ jobs:
           path: update/
           compression-level: 0
           retention-days: 7
+
+      - wait-all:
 
   parts:
     name: Part ${{ matrix.part }}
@@ -327,6 +355,8 @@ jobs:
       - *ccache
       - *ready
       - *fetch_tools
+      - *all_libraries
+      - *fewer_libraries
       - *setup
       - *host
       - *configure
@@ -342,6 +372,8 @@ jobs:
           ccache --show-stats
           cd "$RUNNER_TEMP"
           mkdir -p ccache-part
+          # The main job compiles the precompiled headers itself.
+          find ccache-part -type f -size +30M -print -delete
           tar -cf ccache-part.tar -C ccache-part .
           ls -l ccache-part.tar
 
@@ -414,6 +446,35 @@ jobs:
               kill $pid || true
               wait $pid || true
             done
+          done
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: variants
+
+      - name: Start the variants.
+        run: |
+          zstd -dc variants.tar.zst | tar -xf -
+          cp -R linux variant
+          for name in $(ls variants); do
+            cp "variants/$name" variant/AyuGram.app/Contents/MacOS/AyuGram
+            chmod +x variant/AyuGram.app/Contents/MacOS/AyuGram
+            codesign -f -s - variant/AyuGram.app/Contents/MacOS/AyuGram 2> /dev/null
+            mkdir "variant-$name"
+            (variant/AyuGram.app/Contents/MacOS/AyuGram -workdir "$PWD/variant-$name" > "variant-$name.txt" 2>&1; echo "variant $name left with $?") &
+            sleep 12
+            echo "variant $name: $(pgrep -x AyuGram || echo ended)"
+            pkill -x AyuGram || true
+            sleep 1
+            if ! grep -q 'SurfaceRhi created' "variant-$name/log.txt"; then
+              mkdir "debug-$name"
+              lldb -b -o run -k 'bt all' -k 'register read' -k 'disassemble -p' -k quit -- variant/AyuGram.app/Contents/MacOS/AyuGram -workdir "$PWD/debug-$name" > "debug-$name.txt" 2>&1 &
+              pid=$!
+              sleep 60
+              kill $pid 2> /dev/null || true
+              pkill -x AyuGram || true
+              grep -nE 'stop reason|exited' "debug-$name.txt" | head
+            fi
           done
 
       - if: ${{ !cancelled() }}
