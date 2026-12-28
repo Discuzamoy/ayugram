@@ -1,0 +1,26 @@
+name: sync-chrome-installer
+on:
+  schedule:
+    - cron: '1 0,15 * * *'
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  repo-sync:
+    runs-on: ubuntu-latest
+    env:
+      GH_PAT: ${{ secrets.GH_PAT }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: sync chrome_installer
+        uses: repo-sync/github-sync@v2
+        if: env.GH_PAT != ''
+        with:
+          source_repo: "https://github.com/Bush2021/ayugram.git"
+          source_branch: "*"
+          destination_branch: "*"
+          github_token: ${{ secrets.GH_PAT }}
