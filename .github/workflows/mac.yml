@@ -44,7 +44,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: Libraries
-          key: macos-cross-libraries-${{ hashFiles('Telegram/build/prepare/prepare.py') }}-${{ hashFiles('.github/cross/libraries.sh') }}
+          key: macos-cross-libraries-${{ hashFiles('Telegram/build/prepare/prepare.py', 'Telegram/build/qt_version.py') }}-${{ hashFiles('.github/cross/libraries.sh') }}
           lookup-only: true
 
       # GitHub drops a cache that nobody asks for in a week, and building all libraries again takes hours.
@@ -55,7 +55,7 @@ jobs:
           path: |
             Libraries
             ThirdParty
-          key: macOS-libraries-${{ hashFiles('Telegram/build/prepare/prepare.py') }}
+          key: macOS-libraries-${{ hashFiles('Telegram/build/prepare/prepare.py', 'Telegram/build/qt_version.py') }}
           lookup-only: true
 
       - name: Look whether an app built this way has started on macOS.
@@ -69,6 +69,8 @@ jobs:
       - name: Plan.
         id: plan
         if: ${{ !inputs.only_libs }}
+        # Without a plan the main job compiles everything itself.
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/ci_parts.py plan ccache-macos-linux 8
@@ -81,8 +83,6 @@ jobs:
     runs-on: xcode-27
     permissions:
       contents: read
-    env:
-      PREPARE_PATH: "Telegram/build/prepare/prepare.py"
     steps:
       - name: Get repository name.
         run: echo "REPO_NAME=${GITHUB_REPOSITORY##*/}" >> $GITHUB_ENV
@@ -121,7 +121,7 @@ jobs:
           path: |
             Libraries
             ThirdParty
-          key: ${{ runner.OS }}-libraries-${{ hashFiles(format('{0}/{1}', env.REPO_NAME, env.PREPARE_PATH)) }}
+          key: ${{ runner.OS }}-libraries-${{ hashFiles(format('{0}/Telegram/build/prepare/prepare.py', env.REPO_NAME), format('{0}/Telegram/build/qt_version.py', env.REPO_NAME)) }}
           restore-keys: |
             ${{ runner.OS }}-libraries-
             ${{ runner.OS }}-libs-
@@ -229,7 +229,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: Libraries
-          key: macos-cross-libraries-${{ hashFiles(format('{0}/Telegram/build/prepare/prepare.py', env.REPO_NAME)) }}-${{ hashFiles(format('{0}/.github/cross/libraries.sh', env.REPO_NAME)) }}
+          key: macos-cross-libraries-${{ hashFiles(format('{0}/Telegram/build/prepare/prepare.py', env.REPO_NAME), format('{0}/Telegram/build/qt_version.py', env.REPO_NAME)) }}-${{ hashFiles(format('{0}/.github/cross/libraries.sh', env.REPO_NAME)) }}
 
       - &tools
         name: Tools.
@@ -292,7 +292,7 @@ jobs:
           path: |
             Libraries
             ThirdParty
-          key: macOS-libraries-${{ hashFiles(format('{0}/{1}', env.REPO_NAME, 'Telegram/build/prepare/prepare.py')) }}
+          key: macOS-libraries-${{ hashFiles(format('{0}/Telegram/build/prepare/prepare.py', env.REPO_NAME), format('{0}/Telegram/build/qt_version.py', env.REPO_NAME)) }}
           fail-on-cache-miss: true
 
       - &fewer_libraries
@@ -344,6 +344,7 @@ jobs:
 
       - &configure
         name: Configure.
+        id: configure
         run: |
           cd "$REPO_NAME/Telegram"
           # CMake knows that it builds for Apple only after project(), but the project asks before.
@@ -373,7 +374,6 @@ jobs:
           echo "remote_storage = file://$RUNNER_TEMP/ccache-parts" >> "$CCACHE_DIR/ccache.conf"
 
       - name: Build.
-        id: build
         run: cmake --build "$REPO_NAME/out" --config Release --target Telegram
 
       - name: Icons.
@@ -436,11 +436,11 @@ jobs:
 
       # A failed build keeps what it compiled, so its fix starts from there.
       - name: Pack compiler cache.
-        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.configure.outcome == 'success' }}
         run: bash "$REPO_NAME/.github/scripts/ccache.sh" pack
 
       - name: Upload compiler cache.
-        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.configure.outcome == 'success' }}
         uses: actions/upload-artifact@v7
         with:
           name: ccache-macos-linux

@@ -9,7 +9,7 @@ paths:
 
 `mac.yml` builds, signs and packs the macOS app on `ubuntu-24.04-arm`, because GitHub has few macOS machines. An x64 machine takes several times as long. Three small jobs still need macOS, and each is skipped when a cache holds its result:
 
-- **Libraries** builds them with Xcode when `prepare.py` changes. `mac_packaged.yml` still builds the app itself with Xcode.
+- **Libraries** builds them with Xcode when `prepare.py` or the Qt version changes. `mac_packaged.yml` still builds the app itself with Xcode.
 - **Icons** runs `mac_icons.sh` when they change, because only Xcode compiles them.
 - **Start on macOS** checks the signature and starts the app when `.github/cross/`, `mac.yml`, `prepare.py` or the Qt version changed. Until it passes, no nightly is published.
 
